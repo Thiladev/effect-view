@@ -54,6 +54,27 @@ const filterIssuesByPath = (
     return issuePath.length >= path.length && Array.every(path, (p, i) => p === issuePath[i])
 })
 
+const makeSubform = <P extends readonly PropertyKey[], K extends PropertyKey, A, I, ER, EW>(
+    self: Form<P, any, any, any, any>,
+    key: K,
+    value: View.View<Option.Option<A>, ER, never>,
+    encodedValue: Lens.Lens<I, ER, EW, never, never>,
+): Form<readonly [...P, K], A, I, ER, EW> => {
+    const form = self as FormImpl<P, any, any, any, any>
+    const path = [...form.path, key] as const
+
+    return new FormImpl(
+        form.buffers,
+        path,
+        value,
+        encodedValue,
+        View.map(form.issues, issues => filterIssuesByPath(issues, path)),
+        form.isValidating,
+        form.canCommit,
+        form.isCommitting,
+    )
+}
+
 export const focusObjectOn: {
     <P extends readonly PropertyKey[], A extends object, I extends object, ER, EW, K extends keyof A & keyof I>(
         self: Form<P, A, I, ER, EW>,
@@ -65,21 +86,12 @@ export const focusObjectOn: {
 } = Function.dual(2, <P extends readonly PropertyKey[], A extends object, I extends object, ER, EW, K extends keyof A & keyof I>(
     self: Form<P, A, I, ER, EW>,
     key: K,
-): Form<readonly [...P, K], A[K], I[K], ER, EW> => {
-    const form = self as FormImpl<P, A, I, ER, EW>
-    const path = [...form.path, key] as const
-
-    return new FormImpl(
-        form.buffers,
-        path,
-        View.mapOption(form.value, a => a[key]),
-        Lens.focusObjectOn(form.encodedValue, key),
-        View.map(form.issues, issues => filterIssuesByPath(issues, path)),
-        form.isValidating,
-        form.canCommit,
-        form.isCommitting,
-    )
-})
+): Form<readonly [...P, K], A[K], I[K], ER, EW> => makeSubform(
+    self,
+    key,
+    View.mapOption(self.value, a => a[key]),
+    Lens.focusObjectOn(self.encodedValue, key),
+))
 
 export const focusArrayAt: {
     <P extends readonly PropertyKey[], A extends readonly any[], I extends readonly any[], ER, EW>(
@@ -92,21 +104,12 @@ export const focusArrayAt: {
 } = Function.dual(2, <P extends readonly PropertyKey[], A extends readonly any[], I extends readonly any[], ER, EW>(
     self: Form<P, A, I, ER, EW>,
     index: number,
-): Form<readonly [...P, number], A[number], I[number], ER | Cause.NoSuchElementError, EW | Cause.NoSuchElementError> => {
-    const form = self as FormImpl<P, A, I, ER, EW>
-    const path = [...form.path, index] as const
-
-    return new FormImpl(
-        form.buffers,
-        path,
-        View.mapOptionEffect(form.value, value => Effect.fromOption(Array.get(value, index))),
-        Lens.focusArrayAt(form.encodedValue, index),
-        View.map(form.issues, issues => filterIssuesByPath(issues, path)),
-        form.isValidating,
-        form.canCommit,
-        form.isCommitting,
-    )
-})
+): Form<readonly [...P, number], A[number], I[number], ER | Cause.NoSuchElementError, EW | Cause.NoSuchElementError> => makeSubform(
+    self,
+    index,
+    View.mapOptionEffect(self.value, value => Effect.fromOption(Array.get(value, index))),
+    Lens.focusArrayAt(self.encodedValue, index),
+))
 
 export const focusTupleAt: {
     <P extends readonly PropertyKey[], A extends readonly [any, ...any[]], I extends readonly [any, ...any[]], ER, EW, K extends number>(
@@ -119,21 +122,12 @@ export const focusTupleAt: {
 } = Function.dual(2, <P extends readonly PropertyKey[], A extends readonly [any, ...any[]], I extends readonly [any, ...any[]], ER, EW, K extends number>(
     self: Form<P, A, I, ER, EW>,
     index: K,
-): Form<readonly [...P, K], A[K], I[K], ER, EW> => {
-    const form = self as FormImpl<P, A, I, ER, EW>
-    const path = [...form.path, index] as const
-
-    return new FormImpl(
-        form.buffers,
-        path,
-        View.mapOption(form.value, Array.getUnsafe(index)),
-        Lens.focusTupleAt(form.encodedValue, index),
-        View.map(form.issues, issues => filterIssuesByPath(issues, path)),
-        form.isValidating,
-        form.canCommit,
-        form.isCommitting,
-    )
-})
+): Form<readonly [...P, K], A[K], I[K], ER, EW> => makeSubform(
+    self,
+    index,
+    View.mapOption(self.value, Array.getUnsafe(index)),
+    Lens.focusTupleAt(self.encodedValue, index),
+))
 
 export const focusChunkAt: {
     <P extends readonly PropertyKey[], A, I, ER, EW>(
@@ -146,21 +140,12 @@ export const focusChunkAt: {
 } = Function.dual(2, <P extends readonly PropertyKey[], A, I, ER, EW>(
     self: Form<P, Chunk.Chunk<A>, Chunk.Chunk<I>, ER, EW>,
     index: number,
-): Form<readonly [...P, number], A, I, ER | Cause.NoSuchElementError, EW> => {
-    const form = self as FormImpl<P, Chunk.Chunk<A>, Chunk.Chunk<I>, ER, EW>
-    const path = [...form.path, index] as const
-
-    return new FormImpl(
-        form.buffers,
-        path,
-        View.mapOptionEffect(form.value, value => Effect.fromOption(Chunk.get(value, index))),
-        Lens.focusChunkAt(form.encodedValue, index),
-        View.map(form.issues, issues => filterIssuesByPath(issues, path)),
-        form.isValidating,
-        form.canCommit,
-        form.isCommitting,
-    )
-})
+): Form<readonly [...P, number], A, I, ER | Cause.NoSuchElementError, EW> => makeSubform(
+    self,
+    index,
+    View.mapOptionEffect(self.value, value => Effect.fromOption(Chunk.get(value, index))),
+    Lens.focusChunkAt(self.encodedValue, index),
+))
 
 
 export declare namespace useStatus {
