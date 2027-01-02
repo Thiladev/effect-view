@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { Context, type Duration, Effect, HashMap, Layer, ManagedRuntime, Ref } from "effect"
+import { Context, type Duration, Effect, Layer, ManagedRuntime } from "effect"
 import * as React from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import * as Async from "./Async.js"
 import * as Component from "./Component.js"
+import * as Memoized from "./Memoized.js"
 import * as ReactRuntime from "./ReactRuntime.js"
 import * as Refreshable from "./Refreshable.js"
 import * as ScopeRegistry from "./ScopeRegistry.js"
@@ -438,7 +439,7 @@ describe("Component", () => {
         try {
             await screen.findByText("fallback")
             expect(setup).not.toHaveBeenCalled()
-            await waitFor(() => expect(HashMap.size(Effect.runSync(Ref.get(scopeRegistry.ref)))).toBe(0))
+            await waitFor(() => expect(scopeRegistry.entries.size).toBe(0))
         }
         finally {
             view.unmount()
@@ -479,12 +480,12 @@ describe("Component", () => {
         await waitFor(() => expect(releases).toHaveBeenCalledTimes(acquisitions.mock.calls.length - 1))
         await new Promise(resolve => setTimeout(resolve, 30))
 
-        expect(HashMap.size(Effect.runSync(Ref.get(scopeRegistry.ref)))).toBe(1)
+        expect(scopeRegistry.entries.size).toBe(1)
         expect(releases).toHaveBeenCalledTimes(acquisitions.mock.calls.length - 1)
 
         view.unmount()
         await waitFor(() => expect(releases).toHaveBeenCalledTimes(acquisitions.mock.calls.length))
-        await waitFor(() => expect(HashMap.size(Effect.runSync(Ref.get(scopeRegistry.ref)))).toBe(0))
+        await waitFor(() => expect(scopeRegistry.entries.size).toBe(0))
         await managed.dispose()
     })
 
@@ -567,7 +568,7 @@ describe("Component", () => {
             await waitFor(() => expect(lifecycle).toHaveBeenCalledWith("mount"))
 
             view.unmount()
-            await waitFor(() => expect(HashMap.size(Effect.runSync(Ref.get(scopeRegistry.ref)))).toBe(0))
+            await waitFor(() => expect(scopeRegistry.entries.size).toBe(0))
             expect(lifecycle.mock.calls.filter(([message]) => message === "mount")).toHaveLength(2)
             expect(lifecycle.mock.calls.filter(([message]) => message === "cleanup")).toHaveLength(2)
         }
@@ -662,7 +663,7 @@ describe("Component", () => {
         const cell = Refreshable.makeCell(child, "one hook", false)
         Refreshable.attach(child, cell)
 
-        const Parent = Component.make("RefreshParent")(function*() {
+        const parent = Component.make("RefreshParent")(function*() {
             const [count, setCount] = React.useState(0)
             const Child = yield* child.use
 
@@ -670,7 +671,11 @@ describe("Component", () => {
                 <button type="button" aria-label="parent" onClick={() => setCount(value => value + 1)}>parent:{count}</button>
                 <Child />
             </>
-        }).pipe(Component.withContext(runtime.context))
+        })
+        // Only a parent with a cell follows the changes of hooks of its children.
+        const Parent = Refreshable.attach(parent, Refreshable.makeCell(parent, "one hook", false)).pipe(
+            Component.withContext(runtime.context),
+        )
 
         const view = await renderAsync(
             <ReactRuntime.Provider runtime={runtime}>
@@ -697,6 +702,225 @@ describe("Component", () => {
         expect(screen.getByLabelText("parent").textContent).toBe("parent:1")
 
         view.unmount()
+    })
+
+    describe("use", () => {
+        const makeCounter = (name: string) => Component.make(name)(function*(props: { readonly id: string }) {
+            const { value } = yield* ValueService
+            const [count, setCount] = React.useState(0)
+            return <button type="button" aria-label={props.id} onClick={() => setCount(n => n + 1)}>{value}:{count}</button>
+        })
+        const text = (id: string) => screen.getByLabelText(id).textContent
+        const makeRuntime = () => ReactRuntime.make(Layer.succeed(ValueService, { value: "root" }))
+
+        it("can be yielded in conditions and loops, keeping the state of the children", async () => {
+            const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+            const runtime = makeRuntime()
+            const CounterView = makeCounter("UseCounter")
+            const ExtraView = makeCounter("UseExtra")
+            const Parent = Component.make("UseParent")(function*(props: {
+                readonly ids: readonly string[]
+                readonly extra: boolean
+            }) {
+                const children: React.ReactNode[] = []
+                if (props.extra) {
+                    const Extra = yield* ExtraView.use
+                    children.push(<Extra key="extra" id="extra" />)
+                }
+                for (const id of props.ids) {
+                    const Counter = yield* CounterView.use
+                    children.push(<Counter key={id} id={id} />)
+                }
+                return <>{children}</>
+            }).pipe(Component.withContext(runtime.context))
+            const ui = (ids: readonly string[], extra: boolean) => <React.StrictMode>
+                <ReactRuntime.Provider runtime={runtime}>
+                    <Parent ids={ids} extra={extra} />
+                </ReactRuntime.Provider>
+            </React.StrictMode>
+
+            const view = await renderAsync(ui(["a", "b"], false))
+            fireEvent.click(screen.getByLabelText("a"))
+
+            view.rerender(ui(["c", "b", "a"], true))
+            expect([text("a"), text("b"), text("c"), text("extra")]).toEqual(["root:1", "root:0", "root:0", "root:0"])
+
+            view.rerender(ui(["a"], false))
+            expect(text("a")).toBe("root:1")
+            expect(screen.queryByLabelText("extra")).toBeNull()
+            expect(consoleError).not.toHaveBeenCalled()
+
+            view.unmount()
+            consoleError.mockRestore()
+        })
+
+        it("gives one function component per set of services", async () => {
+            const runtime = makeRuntime()
+            const CounterView = makeCounter("UseIdentity")
+            const local = { value: "local" }
+            const seen: unknown[][] = []
+            const Parent = Component.make("UseIdentityParent")(function*() {
+                const first = yield* CounterView.use
+                const second = yield* CounterView.use
+                const provided = yield* Effect.provideService(CounterView.use, ValueService, local)
+                seen.push([first, second, provided])
+                return null
+            }).pipe(Component.withContext(runtime.context))
+            const ui = () => <ReactRuntime.Provider runtime={runtime}><Parent /></ReactRuntime.Provider>
+
+            const view = await renderAsync(ui())
+            view.rerender(ui())
+
+            const [first, second, provided] = seen[0]
+            expect(second).toBe(first)
+            expect(provided).not.toBe(first)
+            for (const components of seen.slice(-2))
+                expect(components).toEqual([first, first, provided])
+
+            view.unmount()
+        })
+
+        it("keeps the children of other services when those of one child keep changing", async () => {
+            const runtime = makeRuntime()
+            const CounterView = makeCounter("UseServices")
+            const stable = { value: "stable" }
+            const Parent = Component.make("UseServicesParent")(function*(props: { readonly value: string }) {
+                const Inherited = yield* CounterView.use
+                const Stable = yield* Effect.provideService(CounterView.use, ValueService, stable)
+                const Changing = yield* Effect.provideService(CounterView.use, ValueService, { value: props.value })
+                return <><Inherited id="inherited" /><Stable id="stable" /><Changing id="changing" /></>
+            }).pipe(Component.withContext(runtime.context))
+            const ui = (value: number) => <ReactRuntime.Provider runtime={runtime}>
+                <Parent value={`v${value}`} />
+            </ReactRuntime.Provider>
+
+            const view = await renderAsync(ui(0))
+            for (const id of ["inherited", "stable", "changing"])
+                fireEvent.click(screen.getByLabelText(id))
+
+            for (let i = 1; i <= 50; i++)
+                view.rerender(ui(i))
+            expect([text("inherited"), text("stable"), text("changing")]).toEqual(["root:1", "stable:1", "v50:0"])
+
+            view.unmount()
+        })
+
+        it("keeps the children when React discards renders that used other services", async () => {
+            const runtime = makeRuntime()
+            const CounterView = makeCounter("UseDiscarded")
+            const services = new Map(["a", "b", "c", "d"].map(value => [value, { value }] as const))
+            const never = new Promise<never>(() => {})
+            let attempts = 0
+            let setValue!: (value: string) => void
+            let setTick!: (tick: number) => void
+
+            const Suspend = (props: { readonly suspended: boolean }) => {
+                if (props.suspended) {
+                    attempts++
+                    React.use(never)
+                }
+                return null
+            }
+            const Parent = Component.make("UseDiscardedParent")(function*() {
+                const [value, set] = React.useState("a")
+                const [tick, tickSet] = React.useState(0)
+                setValue = set
+                setTick = tickSet
+                // biome-ignore lint/style/noNonNullAssertion: every value has a service
+                const Counter = yield* Effect.provideService(CounterView.use, ValueService, services.get(value)!)
+                return <React.Suspense fallback={null}>
+                    <Counter id="counter" />
+                    <i>{tick}</i>
+                    <Suspend suspended={value !== "a"} />
+                </React.Suspense>
+            }).pipe(Component.withContext(runtime.context))
+
+            const view = await renderAsync(<ReactRuntime.Provider runtime={runtime}><Parent /></ReactRuntime.Provider>)
+            fireEvent.click(screen.getByLabelText("counter"))
+
+            // A transition that suspends is rendered, then put aside: what is on screen still uses "a".
+            for (const value of ["b", "c", "d"])
+                await act(async () => { React.startTransition(() => setValue(value)) })
+            expect(attempts).toBeGreaterThanOrEqual(3)
+            await act(async () => { setTick(1) })
+
+            expect(screen.getByText("1")).toBeTruthy()
+            expect(text("counter")).toBe("a:1")
+
+            view.unmount()
+        })
+
+        it("can be yielded by an async component after it has suspended", async () => {
+            const runtime = makeRuntime()
+            const CounterView = makeCounter("UseAsyncCounter")
+            const Parent = Component.make("UseAsyncParent")(function*() {
+                yield* Effect.sleep("5 millis")
+                const Counter = yield* CounterView.use
+                return <Counter id="nested" />
+            }).pipe(Async.async, Component.withContext(runtime.context))
+
+            const view = await renderAsync(<ReactRuntime.Provider runtime={runtime}><Parent /></ReactRuntime.Provider>)
+            fireEvent.click(await screen.findByLabelText("nested"))
+            expect(text("nested")).toBe("root:1")
+
+            view.unmount()
+        })
+
+        it("keeps the state of the children when an update replaces their descriptors, without mixing them up", async () => {
+            const runtime = makeRuntime()
+            const makeView = (label: string) => Component.make("UseRefreshed")(function*(props: { readonly id: string }) {
+                const [count, setCount] = React.useState(0)
+                return <button type="button" aria-label={props.id} onClick={() => setCount(n => n + 1)}>{label}:{count}</button>
+            })
+            const first = makeView("one")
+            const cell = Refreshable.makeCell(first, "hooks", false)
+            const derive = (view: typeof first) => ({
+                plain: Refreshable.attach(view, cell),
+                get memoized() { return memoizedOf(this.plain) },
+            })
+            const cache = new Map<unknown, typeof first>()
+            const memoizedOf = (view: typeof first) => {
+                const cached = cache.get(view) ?? Memoized.memoized(view)
+                cache.set(view, cached)
+                return cached
+            }
+            let views = derive(first)
+            const Parent = Component.make("UseRefreshedParent")(function*() {
+                const Plain = yield* views.plain.use
+                const Memo = yield* views.memoized.use
+                return <><Plain id="plain" /><Memo id="memoized" /></>
+            }).pipe(Component.withContext(runtime.context))
+            const ui = () => <React.StrictMode>
+                <ReactRuntime.Provider runtime={runtime}><Parent /></ReactRuntime.Provider>
+            </React.StrictMode>
+            const update = async (label: string, signature: string) => {
+                const next = makeView(label)
+                await act(async () => {
+                    cell.update(next, signature, false)
+                    views = derive(next)
+                    view.rerender(ui())
+                })
+            }
+
+            const view = await renderAsync(ui())
+            fireEvent.click(screen.getByLabelText("plain"))
+            fireEvent.click(screen.getByLabelText("memoized"))
+            fireEvent.click(screen.getByLabelText("memoized"))
+
+            await update("two", "hooks")
+            expect([text("plain"), text("memoized")]).toEqual(["two:1", "two:2"])
+
+            await update("three", "other hooks")
+            expect([text("plain"), text("memoized")]).toEqual(["three:0", "three:0"])
+
+            view.unmount()
+        })
+
+        it("fails with an explanation outside of the body of a component", () => {
+            const CounterView = makeCounter("UseOutside")
+            expect(() => Effect.runSync(Effect.provideService(CounterView.use, ValueService, { value: "root" })))
+                .toThrow("UseOutside was used outside of the body of a component")
+        })
     })
 
     describe("inside a hidden React.Activity", () => {
@@ -732,7 +956,7 @@ describe("Component", () => {
                 </runtime.context.Provider>
             )
             const wait = (ms: number) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)) })
-            const registrySize = () => HashMap.size(Effect.runSync(Ref.get(scopeRegistry.ref)))
+            const registrySize = () => scopeRegistry.entries.size
 
             return { log, tree, wait, registrySize, managed }
         }

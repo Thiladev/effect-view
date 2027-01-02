@@ -14,6 +14,14 @@ export const RefreshableTypeId: unique symbol = Symbol.for("@effect-view/Refresh
 export type RefreshableTypeId = typeof RefreshableTypeId
 
 /**
+ * The revision of the cell a descriptor was attached at. Every update of a
+ * module makes new descriptors for the same cells: this tells them from the
+ * ones they replace.
+ */
+export const RevisionTypeId: unique symbol = Symbol.for("@effect-view/Refreshable/Revision")
+export type RevisionTypeId = typeof RevisionTypeId
+
+/**
  * The version observed by a mounted Effect View component.
  *
  * `revision` changes for every update. `resetRevision` changes only when the
@@ -54,6 +62,7 @@ export interface Cell {
  */
 export interface Refreshable {
     readonly [RefreshableTypeId]: Cell
+    readonly [RevisionTypeId]: number
 }
 
 /**
@@ -136,9 +145,9 @@ export const makeCell = (
  * component re-render when the cell is updated.
  *
  * A descriptor derived from this one copies the body, so it follows the cell
- * too. The component is not wrapped: the subscription is the first hook of its
- * own body, which is why a change of the hooks it calls needs a remount, that
- * `useFunctionComponent` does when `resetRevision` changes.
+ * too. The subscription is the first hook of its own body, which is why a
+ * change of the hooks it calls needs a remount, that `ComponentInstance` does
+ * when `resetRevision` changes.
  */
 const refreshingBody = (cell: Cell): Body => {
     const body = (props: unknown) => {
@@ -171,6 +180,11 @@ export const attach = <A extends Component.Component.Any>(
             configurable: true,
             enumerable: true,
             value: cell,
+        },
+        [RevisionTypeId]: {
+            configurable: true,
+            enumerable: true,
+            value: cell.snapshot.revision,
         },
     })
     return component as A & Refreshable

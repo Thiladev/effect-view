@@ -30,7 +30,7 @@ configure({ reactStrictMode: false })
 
 const options = { time: 0, iterations: 5, warmupIterations: 1 }
 
-const registryOptions: ScopeRegistry.ScopeRegistryService.RegisterOptions = {
+const registryOptions: ScopeRegistry.ScopeRegistryService.register.Options = {
     finalizerExecutionStrategy: "sequential",
     finalizerExecutionDebounce: "1 second",
     scopeCommitTimeout: "1 minute",
@@ -40,13 +40,12 @@ const registryOptions: ScopeRegistry.ScopeRegistryService.RegisterOptions = {
  * The life of `count` scopes: registered while rendering, committed on mount, released on unmount, then closed.
  */
 const registryLifecycle = (count: number) => Effect.scoped(Effect.gen(function*() {
-    const registry = (yield* ScopeRegistry.make()) as ScopeRegistry.ScopeRegistryServiceImpl
-    yield* Effect.forkScoped(registry.run)
+    const registry = yield* ScopeRegistry.ScopeRegistryServiceImpl.make()
 
-    const keys = Array.from({ length: count }, () => ScopeRegistry.makeKey())
-    yield* Effect.forEach(keys, key => Effect.andThen(registry.register(key, registryOptions), Effect.yieldNow), { discard: true })
-    yield* Effect.forEach(keys, key => Effect.andThen(registry.commit(key), Effect.yieldNow), { discard: true })
-    yield* Effect.forEach(keys, key => Effect.andThen(registry.release(key), Effect.yieldNow), { discard: true })
+    const entries: ScopeRegistry.ScopeRegistryService.Entry[] = []
+    for (let i = 0; i < count; i++) { entries.push(registry.register(registryOptions)); yield* Effect.yieldNow }
+    for (const entry of entries) { registry.commit(entry); yield* Effect.yieldNow }
+    for (const entry of entries) { registry.release(entry); yield* Effect.yieldNow }
 }))
 
 describe.each([1_000, 4_000])("registry: %d scopes (register, commit, release, close)", count => {

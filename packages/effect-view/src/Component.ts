@@ -1,8 +1,8 @@
 /** biome-ignore-all lint/complexity/noBannedTypes: {} is the default type for React props */
 /** biome-ignore-all lint/complexity/useArrowFunction: necessary for class prototypes */
-import { Context, type Duration, Effect, Exit, Function, identity, Layer, Option, Pipeable, Predicate, References, Scheduler, Scope, Tracer } from "effect"
+import { Context, type Duration, Effect, Exit, Function, identity, Layer, Pipeable, Predicate, References, Scheduler, Scope, Tracer } from "effect"
 import * as React from "react"
-import * as Refreshable from "./Refreshable.js"
+import * as ComponentInstance from "./ComponentInstance.js"
 import * as ScopeRegistry from "./ScopeRegistry.js"
 
 
@@ -65,13 +65,11 @@ export const ComponentImplPrototype: ComponentImplPrototype<any, any> = Object.f
         this: ComponentImpl<P, A, E, R, F>,
         contextRef: React.RefObject<Context.Context<R>>,
     ) {
-        return (props: P) => Effect.runSyncWith(
-            Context.add(
-                contextRef.current,
-                Scope.Scope,
-                useScopeWith(contextRef, [], this),
-            )
-        )(this.body(props))
+        return (props: P) => {
+            const scope = useScopeWith(contextRef, [], this)
+            const instance = ComponentInstance.useComponentInstance(this)
+            return Effect.runSyncWith(instance.contextOf(contextRef.current, scope))(this.body(props))
+        }
     },
 
     asFunctionComponent<P extends {}, A extends React.ReactNode, E, R, F extends Component.Signature>(
@@ -96,95 +94,16 @@ const use = <P extends {}, A extends React.ReactNode, E, R, F extends Component.
 ): Effect.Effect<F, never, R> => Effect.map(
     Effect.context<R>(),
     context => {
-        // biome-ignore lint/style/noNonNullAssertion: React ref initialization
-        const contextRef = React.useRef<Context.Context<R>>(null!)
-        contextRef.current = context
+        const instance = Context.getOrUndefined(context, ComponentInstance.CurrentComponentInstance)
+        if (!instance)
+            throw new Error(
+                `Component.use: ${ self.displayName ?? "a component" } was used outside of the body of a component. ` +
+                "Use Component.withContext to render it from plain React."
+            )
 
-        return useFunctionComponent(self, contextRef)
+        return instance.bind(self, context)
     },
 )
-
-const useFunctionComponent = <P extends {}, A extends React.ReactNode, E, R, F extends Component.Signature>(
-    self: ComponentImpl<P, A, E, R, F>,
-    contextRef: React.RefObject<Context.Context<R>>,
-): F => {
-    const componentRef = React.useRef<F | null>(null)
-    const previousRevisionRef = React.useRef<number | undefined>(undefined)
-
-    const servicesChanged = useReactiveServicesChanged(contextRef.current, self.nonReactiveTags)
-
-    // Development only: a descriptor connected to a refresh cell. When the hooks of its body change, the function
-    // component is built again, which makes React mount it again with fresh state.
-    const cell = Refreshable.isRefreshable(self)
-        ? self[Refreshable.RefreshableTypeId]
-        : null
-    const revision = cell
-        // biome-ignore lint/correctness/useHookAtTopLevel: a descriptor either has a cell or not for its whole life
-        ? React.useSyncExternalStore(
-            cell.subscribe,
-            () => cell.getSnapshot().resetRevision,
-            () => cell.getSnapshot().resetRevision,
-        )
-        : undefined
-
-    if (
-        !componentRef.current ||
-        servicesChanged ||
-        revision !== previousRevisionRef.current
-    ) {
-        previousRevisionRef.current = revision
-        const f = self.asFunctionComponent(contextRef)
-        self.setFunctionComponentName(f)
-        componentRef.current = self.transformFunctionComponent(f)
-    }
-
-    return componentRef.current
-}
-
-/**
- * Whether a service of `context` outside `nonReactiveTags` changed since the last render where one did (always true on
- * the first render). Compares in one pass, without copying the services.
- */
-const useReactiveServicesChanged = (
-    context: Context.Context<any>,
-    nonReactiveTags: readonly Context.Key<any, any>[],
-): boolean => {
-    const previousRef = React.useRef<ReadonlyMap<string, unknown> | null>(null)
-    const nonReactiveKeys = React.useMemo(() => new Set(nonReactiveTags.map(tag => tag.key)), [nonReactiveTags])
-
-    const services = context.mapUnsafe
-    if (previousRef.current && reactiveServicesEqual(services, previousRef.current, nonReactiveKeys))
-        return false
-
-    previousRef.current = services
-    return true
-}
-
-const reactiveServicesEqual = (
-    self: ReadonlyMap<string, unknown>,
-    that: ReadonlyMap<string, unknown>,
-    nonReactiveKeys: ReadonlySet<string>,
-): boolean => {
-    if (self === that)
-        return true
-    if (reactiveSize(self, nonReactiveKeys) !== reactiveSize(that, nonReactiveKeys))
-        return false
-    for (const [key, value] of self) {
-        if (nonReactiveKeys.has(key))
-            continue
-        if (that.get(key) !== value || (value === undefined && !that.has(key)))
-            return false
-    }
-    return true
-}
-
-const reactiveSize = (services: ReadonlyMap<string, unknown>, nonReactiveKeys: ReadonlySet<string>): number => {
-    let size = services.size
-    for (const key of nonReactiveKeys)
-        if (services.has(key))
-            size--
-    return size
-}
 
 
 export interface ComponentPrototype<R, F extends Component.Signature>
@@ -781,12 +700,10 @@ export const withContext: {
             "Render the ReactRuntime.Provider of its runtime above this component."
         )
 
-    // biome-ignore lint/style/noNonNullAssertion: React ref initialization
-    const contextRef = React.useRef<Context.Context<R>>(null!)
-    contextRef.current = currentContext
-
     return React.createElement(
-        useFunctionComponent(self as ComponentImpl<P, A, E, R, F>, contextRef),
+        ComponentInstance
+            .useComponentInstance(self)
+            .bind(self as ComponentImpl<P, A, E, R, F>, currentContext),
         props,
     )
 })
@@ -846,35 +763,24 @@ export const useScopeWith = (
 
     // biome-ignore lint/correctness/useHookAtTopLevel: called unconditionally by every caller
     // biome-ignore lint/correctness/useExhaustiveDependencies: use of React.DependencyList
-    const [key, scope] = React.useMemo(() => {
-        const key = ScopeRegistry.makeKey()
-        const entry = Effect.runSyncWith(contextRef.current)(registry.register(key, {
-            finalizerExecutionStrategy: options?.finalizerExecutionStrategy ?? defaultOptions.finalizerExecutionStrategy,
-            finalizerExecutionDebounce: options?.finalizerExecutionDebounce ?? defaultOptions.finalizerExecutionDebounce,
-            scopeCommitTimeout: options?.scopeCommitTimeout ?? defaultOptions.scopeCommitTimeout,
-        }))
-
-        return [key, entry.scope] as const
-    }, [...deps, generation])
+    const entry = React.useMemo(() => registry.register({
+        finalizerExecutionStrategy: options?.finalizerExecutionStrategy ?? defaultOptions.finalizerExecutionStrategy,
+        finalizerExecutionDebounce: options?.finalizerExecutionDebounce ?? defaultOptions.finalizerExecutionDebounce,
+        scopeCommitTimeout: options?.scopeCommitTimeout ?? defaultOptions.scopeCommitTimeout,
+    }), [...deps, generation])
 
     // biome-ignore lint/correctness/useHookAtTopLevel: called unconditionally by every caller
-    // biome-ignore lint/correctness/useExhaustiveDependencies: only reactive on "key"
+    // biome-ignore lint/correctness/useExhaustiveDependencies: only reactive on "entry"
     React.useEffect(() => {
         // The effect runs again when a hidden `React.Activity` is shown. If the scope was closed meanwhile, it can't
         // be committed any more, and whatever was created in it is gone: replace it by a new one.
-        if (Option.isNone(
-            Effect.runSyncWith(contextRef.current)(
-                Effect.option(registry.commit(key))
-            )
-        ))
+        if (!registry.commit(entry))
             return renew()
 
-        return () => {
-            Effect.runSyncWith(contextRef.current)(registry.release(key))
-        }
-    }, [key])
+        return () => registry.release(entry)
+    }, [entry])
 
-    return scope
+    return entry.scope
 }
 
 /**

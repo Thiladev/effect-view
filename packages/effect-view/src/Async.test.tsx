@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { Context, Effect, HashMap, Layer, ManagedRuntime, Ref } from "effect"
+import { Context, Effect, Layer, ManagedRuntime } from "effect"
 import * as React from "react"
 import { describe, expect, it, vi } from "vitest"
 import * as Async from "./Async.js"
@@ -160,11 +160,11 @@ describe("Async", () => {
         await screen.findByText("resource")
         await new Promise(resolve => setTimeout(resolve, 40))
         expect(released).not.toHaveBeenCalled()
-        expect(HashMap.size(Effect.runSync(Ref.get(scopeRegistry.ref)))).toBeGreaterThanOrEqual(1)
+        expect(scopeRegistry.entries.size).toBeGreaterThanOrEqual(1)
 
         view.unmount()
         await waitFor(() => expect(released).toHaveBeenCalled())
-        await waitFor(() => expect(HashMap.size(Effect.runSync(Ref.get(scopeRegistry.ref)))).toBe(0))
+        await waitFor(() => expect(scopeRegistry.entries.size).toBe(0))
 
         await managed.dispose()
     })
@@ -195,10 +195,10 @@ describe("Async", () => {
         await new Promise(resolve => setTimeout(resolve, 60))
 
         // Under StrictMode an abandoned scope from the discarded render is closed, but the committed one stays.
-        expect(HashMap.size(Effect.runSync(Ref.get(scopeRegistry.ref)))).toBe(1)
+        expect(scopeRegistry.entries.size).toBe(1)
 
         view.unmount()
-        await waitFor(() => expect(HashMap.size(Effect.runSync(Ref.get(scopeRegistry.ref)))).toBe(0))
+        await waitFor(() => expect(scopeRegistry.entries.size).toBe(0))
         await managed.dispose()
     })
 

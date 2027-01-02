@@ -1,7 +1,8 @@
 /** biome-ignore-all lint/complexity/useArrowFunction: necessary for class prototypes */
-import { Context, Effect, type Equivalence, Function, Predicate, Scope } from "effect"
+import { type Context, Effect, type Equivalence, Function, Predicate } from "effect"
 import * as React from "react"
 import * as Component from "./Component.js"
+import * as ComponentInstance from "./ComponentInstance.js"
 
 
 export const AsyncTypeId: unique symbol = Symbol.for("@effect-view/Async/Async")
@@ -44,13 +45,9 @@ export const AsyncPrototype: AsyncPrototype = Object.freeze({
         const Inner = (props: { readonly promise: Promise<React.ReactNode> }) => React.use(props.promise)
 
         return ({ fallback, name, ...props }: AsyncProps) => {
-            const promise = Effect.runPromiseWith(
-                Context.add(
-                    contextRef.current,
-                    Scope.Scope,
-                    Component.useScopeWith(contextRef, [], this),
-                )
-            )(this.body(props as P))
+            const scope = Component.useScopeWith(contextRef, [], this)
+            const instance = ComponentInstance.useComponentInstance(this)
+            const promise = Effect.runPromiseWith(instance.contextOf(contextRef.current, scope))(this.body(props as P))
             // A render that React discards (StrictMode, an error boundary retrying) never hands its promise to `use`,
             // so nothing would observe its failure. `use` still sees the rejection, as it attaches its own handlers.
             promise.catch(() => {})

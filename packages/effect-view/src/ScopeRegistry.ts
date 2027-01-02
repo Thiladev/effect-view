@@ -1,4 +1,5 @@
-import { type Cause, Chunk, Context, DateTime, Duration, Effect, Equal, Exit, Fiber, HashMap, HashSet, Latch, Layer, Option, Order, Predicate, Ref, Scope, Semaphore } from "effect"
+import { Clock, Context, Duration, Effect, Exit, Fiber, HashSet, Latch, Layer, Predicate, Ref, Scope } from "effect"
+import { Class, Hook } from "effect-class"
 
 
 export const ScopeRegistryServiceTypeId: unique symbol = Symbol.for("@effect-view/ScopeRegistryService/ScopeRegistryService")
@@ -6,179 +7,150 @@ export type ScopeRegistryServiceTypeId = typeof ScopeRegistryServiceTypeId
 
 export interface ScopeRegistryService {
     readonly [ScopeRegistryServiceTypeId]: ScopeRegistryServiceTypeId
-    readonly ref: Ref.Ref<HashMap.HashMap<ScopeRegistryService.Key, ScopeRegistryService.Entry>>
 
-    register(
-        key: ScopeRegistryService.Key,
-        options: ScopeRegistryService.RegisterOptions,
-    ): Effect.Effect<ScopeRegistryService.Entry>
-    commit(key: ScopeRegistryService.Key): Effect.Effect<ScopeRegistryService.Entry, Cause.NoSuchElementError>
-    release(key: ScopeRegistryService.Key): Effect.Effect<ScopeRegistryService.Entry, Cause.NoSuchElementError>
+    /** The entries whose scope is not closed. */
+    readonly entries: ReadonlySet<ScopeRegistryService.Entry>
 
-    readonly run: Effect.Effect<void, never, Scope.Scope>
+    /** Creates a scope, closed after `scopeCommitTimeout` unless it is committed. */
+    register(options: ScopeRegistryService.register.Options): ScopeRegistryService.Entry
+
+    /** Keeps the scope open until it is released. Returns `false` if it is already closed, or being closed. */
+    commit(entry: ScopeRegistryService.Entry): boolean
+
+    /** Closes the scope after `finalizerExecutionDebounce`, unless it is committed again. */
+    release(entry: ScopeRegistryService.Entry): void
 }
 
 export declare namespace ScopeRegistryService {
-    export type Key = object
-
-    export interface RegisterOptions {
-        readonly finalizerExecutionStrategy: "sequential" | "parallel"
-        readonly finalizerExecutionDebounce: Duration.Input
-        readonly scopeCommitTimeout: Duration.Input
+    export interface Options {
+        /**
+         * How long to wait for the finalizers of a single scope before moving on to the next one, and how long the
+         * disposal of the registry waits for the scopes being closed. A finalizer that exceeds it is abandoned: it
+         * keeps running in the background but nothing waits for it.
+         *
+         * @default "5 seconds"
+         */
+        readonly finalizerTimeout?: Duration.Input
     }
-
+    export namespace register {
+        export interface Options {
+            readonly finalizerExecutionStrategy: "sequential" | "parallel"
+            readonly finalizerExecutionDebounce: Duration.Input
+            readonly scopeCommitTimeout: Duration.Input
+        }
+    }
     export interface Entry {
         readonly scope: Scope.Closeable
-        readonly expiresAt: Option.Option<DateTime.Utc>
-        readonly finalizerExecutionDebounce: Duration.Input
+        /** In milliseconds. */
+        readonly finalizerExecutionDebounce: number
+        /** When to close the scope, in milliseconds of the registry's clock. `null` while it is committed. */
+        deadline: number | null
+        /** Set before the finalizers of the scope run. */
+        closed: boolean
     }
 }
-
 export const isScopeRegistryService = (u: unknown): u is ScopeRegistryService => Predicate.hasProperty(u, ScopeRegistryServiceTypeId)
-export const makeKey = (): ScopeRegistryService.Key => Equal.byReference({})
 
 
-export class ScopeRegistryServiceImpl implements ScopeRegistryService {
+/**
+ * `register`, `commit` and `release` are called by every component that mounts and unmounts, so they are plain
+ * functions over mutable state. Only the sweeper, which runs once per deadline, and the closing of scopes, which runs
+ * finalizers, are Effects.
+ *
+ * `make` starts the sweeper in the current scope. Closing that scope stops it and disposes the registry.
+ */
+export class ScopeRegistryServiceImpl extends Class.of((options: ScopeRegistryService.Options = {}) => ({
+    clock: Clock.Clock,
+    /** Opened to wake the sweeper when an entry gets a deadline earlier than the one it is sleeping until. */
+    wake: Latch.make(false),
+    /** The batches of scopes being closed right now. `dispose` waits for them. */
+    closing: Ref.make(HashSet.empty<Fiber.Fiber<unknown, unknown>>()),
+    finalizerTimeout: Effect.succeed<Duration.Input>(options.finalizerTimeout ?? "5 seconds"),
+})) implements ScopeRegistryService {
     readonly [ScopeRegistryServiceTypeId]: ScopeRegistryServiceTypeId = ScopeRegistryServiceTypeId
 
-    /**
-     * @param wake Opened to wake the sweeper when an entry gets a deadline earlier than the one it is currently
-     * sleeping until.
-     * @param armedAt The deadline the sweeper is currently armed for, in epoch milliseconds of the registry's
-     * clock. `Infinity` when there is nothing to expire.
-     * @param clock State of the registry's own clock, see `now`.
-     * @param closing The batches of scopes being closed right now. `dispose` waits for them.
-     * @param finalizerTimeout How long to wait for the finalizers of a single scope before moving on to the next
-     * one, and how long `dispose` waits for the scopes being closed. A finalizer that exceeds it is abandoned: it
-     * keeps running in the background but nothing waits for it.
-     */
-    constructor(
-        readonly ref: Ref.Ref<HashMap.HashMap<ScopeRegistryService.Key, ScopeRegistryService.Entry>>,
-        readonly runSemaphore: Semaphore.Semaphore,
-        readonly wake: Latch.Latch,
-        readonly armedAt: Ref.Ref<number>,
-        readonly clock: Ref.Ref<ClockState>,
-        readonly closing: Ref.Ref<HashSet.HashSet<Fiber.Fiber<unknown, unknown>>>,
-        readonly finalizerTimeout: Duration.Input = "5 seconds",
-    ) {}
+    readonly entries = new Set<ScopeRegistryService.Entry>()
+    /** The entries with a deadline: the only ones the sweeper has to look at. */
+    readonly expiring = new Set<ScopeRegistryService.Entry>()
 
-    /**
-     * The registry's own clock. It follows the wall clock but ignores it going backwards (NTP corrections, the
-     * user changing the system time). Deadlines computed from the raw wall clock would otherwise not be reached
-     * until it caught up.
-     */
-    get now(): Effect.Effect<DateTime.Utc> {
-        return Effect.flatMap(
-            DateTime.now,
-            wall => Ref.modify(this.clock, last => {
-                const time = DateTime.addDuration(
-                    last.time,
-                    Duration.max(Duration.zero, DateTime.distance(last.wall, wall)),
-                )
-                return [time, { time, wall }] as const
-            })
-        )
-    }
+    /** The deadline the sweeper is currently armed for. `Infinity` when there is nothing to expire. */
+    armedAt = Number.POSITIVE_INFINITY
 
-    register(
-        key: ScopeRegistryService.Key,
-        options: ScopeRegistryService.RegisterOptions,
-    ): Effect.Effect<ScopeRegistryService.Entry> {
-        return Effect.flatMap(
-            Scope.make(options.finalizerExecutionStrategy),
-            scope => this.now.pipe(
-                Effect.map(now => Equal.byReference<ScopeRegistryService.Entry>({
-                    scope,
-                    expiresAt: Option.some(DateTime.addDuration(now, options.scopeCommitTimeout)),
-                    finalizerExecutionDebounce: options.finalizerExecutionDebounce,
-                })),
-                Effect.tap(entry => Ref.update(this.ref, HashMap.set(key, entry))),
-                Effect.tap(entry => this.schedule(entry)),
-            ),
-        )
+    private wall = this.clock.currentTimeMillisUnsafe()
+    private time = this.wall
+
+    override get [Class.init]() {
+        return Hook.make(Effect.andThen(
+            Effect.addFinalizer(() => this.dispose),
+            Effect.forkScoped(this.sweep),
+        ))
     }
 
     /**
-     * Replaces the entry registered under `key` with `f(entry)`, in a single atomic update of the registry.
+     * The registry's own clock, in milliseconds. It follows the wall clock but ignores it going backwards (NTP
+     * corrections, the user changing the system time). Deadlines computed from the raw wall clock would otherwise
+     * not be reached until it caught up.
      */
-    update(
-        key: ScopeRegistryService.Key,
-        f: (entry: ScopeRegistryService.Entry) => ScopeRegistryService.Entry,
-    ): Effect.Effect<ScopeRegistryService.Entry, Cause.NoSuchElementError> {
-        return Ref.modify(this.ref, entries => Option.match(HashMap.get(entries, key), {
-            onNone: () => [Option.none<ScopeRegistryService.Entry>(), entries] as const,
-            onSome: entry => {
-                const updated = Equal.byReference(f(entry))
-                return [Option.some(updated), HashMap.set(entries, key, updated)] as const
-            },
-        })).pipe(
-            Effect.flatMap(Effect.fromOption),
-        )
+    now(): number {
+        const wall = this.clock.currentTimeMillisUnsafe()
+        this.time += Math.max(0, wall - this.wall)
+        this.wall = wall
+        return this.time
     }
 
-    commit(key: ScopeRegistryService.Key): Effect.Effect<ScopeRegistryService.Entry, Cause.NoSuchElementError> {
-        return this.update(key, entry => ({ ...entry, expiresAt: Option.none() }))
+    register(options: ScopeRegistryService.register.Options): ScopeRegistryService.Entry {
+        const entry: ScopeRegistryService.Entry = {
+            scope: Scope.makeUnsafe(options.finalizerExecutionStrategy),
+            finalizerExecutionDebounce: Duration.toMillis(options.finalizerExecutionDebounce),
+            deadline: null,
+            closed: false,
+        }
+        this.entries.add(entry)
+        this.expireIn(entry, Duration.toMillis(options.scopeCommitTimeout))
+        return entry
     }
 
-    release(key: ScopeRegistryService.Key): Effect.Effect<ScopeRegistryService.Entry, Cause.NoSuchElementError> {
-        return Effect.flatMap(
-            this.now,
-            now => this.update(key, entry => ({
-                ...entry,
-                expiresAt: Option.some(DateTime.addDuration(now, entry.finalizerExecutionDebounce)),
-            })),
-        ).pipe(
-            Effect.tap(entry => this.schedule(entry)),
-        )
+    commit(entry: ScopeRegistryService.Entry): boolean {
+        if (entry.closed)
+            return false
+        entry.deadline = null
+        this.expiring.delete(entry)
+        return true
+    }
+
+    release(entry: ScopeRegistryService.Entry): void {
+        if (!entry.closed)
+            this.expireIn(entry, entry.finalizerExecutionDebounce)
     }
 
     /**
-     * Notifies the sweeper of the deadline of an entry.
-     *
-     * Deadlines are almost always later than the one the sweeper is armed for (they are all `now + constant`), so
-     * this does nothing in the common case, and the registry is not rescanned on every lifecycle event.
+     * Deadlines are almost always later than the one the sweeper is armed for (they are all `now + constant`), so it
+     * is rarely woken up.
      */
-    schedule(entry: ScopeRegistryService.Entry): Effect.Effect<void> {
-        return Option.match(entry.expiresAt, {
-            onNone: () => Effect.void,
-            onSome: expiresAt => {
-                const deadline = DateTime.toEpochMillis(expiresAt)
-
-                return Effect.flatMap(
-                    Ref.modify(this.armedAt, armedAt => deadline < armedAt
-                        ? [true, deadline] as const
-                        : [false, armedAt] as const),
-                    earlier => earlier ? Effect.asVoid(this.wake.open) : Effect.void,
-                )
-            },
-        })
-    }
-
-    get run(): Effect.Effect<void, never, Scope.Scope> {
-        return Effect.addFinalizer(() => this.dispose).pipe(
-            Effect.andThen(this.sweep),
-            this.runSemaphore.withPermit,
-        )
+    private expireIn(entry: ScopeRegistryService.Entry, delay: number): void {
+        entry.deadline = this.now() + delay
+        this.expiring.add(entry)
+        if (entry.deadline < this.armedAt) {
+            this.armedAt = entry.deadline
+            this.wake.openUnsafe()
+        }
     }
 
     /**
      * Sleeps until `armedAt`, the earliest deadline anyone has scheduled, unless the latch wakes it earlier because
-     * `schedule` lowered `armedAt`. Reaching the deadline closes the expired entries and scans for the next one.
-     * A wake-up caused by the latch only goes around again: the registry is scanned once per deadline reached, not
-     * on every lifecycle event.
+     * `expireIn` lowered `armedAt`. Reaching the deadline closes the expired entries and looks for the next one.
      *
      * The latch is closed before `armedAt` is read, so a deadline scheduled in between either is the value read, or
      * leaves the latch open for the race below.
      */
     get sweep(): Effect.Effect<never> {
         return this.wake.close.pipe(
-            Effect.andThen(Ref.get(this.armedAt)),
-            Effect.flatMap(deadline => Effect.raceFirst(
-                Effect.as(this.sleepUntil(deadline), true),
+            Effect.andThen(Effect.suspend(() => Effect.raceFirst(
+                Effect.as(this.sleepUntil(this.armedAt), true),
                 Effect.as(this.wake.await, false),
-            )),
+            ))),
             Effect.flatMap(expired => expired
-                ? Effect.andThen(this.closeExpired, this.arm)
+                ? Effect.andThen(this.closeExpired, Effect.sync(() => this.arm()))
                 : Effect.void
             ),
             Effect.forever,
@@ -186,50 +158,40 @@ export class ScopeRegistryServiceImpl implements ScopeRegistryService {
     }
 
     /**
-     * Targets the earliest pending deadline, by scanning the registry. Only needed once a deadline was reached.
-     *
-     * The order matters. `armedAt` is set to `Infinity` before the scan, so that an entry registered while the
-     * scan is running always opens the latch (at worst a harmless extra wake-up). Afterwards `armedAt` is the
-     * earliest of the scanned deadline and any deadline scheduled meanwhile, so a later entry only needs to wake
-     * the sweeper if its deadline is earlier than that.
+     * Targets the earliest pending deadline. Only needed once a deadline was reached.
      */
-    get arm(): Effect.Effect<void> {
-        return Ref.set(this.armedAt, Number.POSITIVE_INFINITY).pipe(
-            Effect.andThen(Ref.get(this.ref)),
-            Effect.map(entries => Option.match(this.getNextExpiration(entries), {
-                onNone: () => Number.POSITIVE_INFINITY,
-                onSome: DateTime.toEpochMillis,
-            })),
-            Effect.flatMap(deadline => Ref.update(this.armedAt, armedAt => Math.min(armedAt, deadline))),
-        )
+    arm(): void {
+        this.armedAt = Number.POSITIVE_INFINITY
+        for (const entry of this.expiring)
+            if (entry.deadline !== null && entry.deadline < this.armedAt)
+                this.armedAt = entry.deadline
     }
 
     sleepUntil(deadline: number): Effect.Effect<void> {
         return deadline === Number.POSITIVE_INFINITY
             ? Effect.never
-            : Effect.flatMap(this.now, now => {
-                const remaining = deadline - DateTime.toEpochMillis(now)
+            : Effect.suspend(() => {
+                const remaining = deadline - this.now()
                 return remaining > 0 ? Effect.sleep(remaining) : Effect.void
             })
     }
 
-    get closeExpired(): Effect.Effect<void> {
-        return this.closeBatch(Effect.flatMap(this.now, now => Ref.modify(
-            this.ref,
-            HashMap.reduce(
-                [
-                    Chunk.empty<ScopeRegistryService.Entry>(),
-                    HashMap.empty<ScopeRegistryService.Key, ScopeRegistryService.Entry>(),
-                ] as const,
+    /** Takes the entries out of the registry, so that they can't be committed any more. */
+    private take(entries: Iterable<ScopeRegistryService.Entry>): readonly ScopeRegistryService.Entry[] {
+        const taken = Array.from(entries)
+        for (const entry of taken) {
+            entry.closed = true
+            this.entries.delete(entry)
+            this.expiring.delete(entry)
+        }
+        return taken
+    }
 
-                ([expired, remaining], entry, key) => Option.exists(
-                    entry.expiresAt,
-                    expiresAt => DateTime.isLessThanOrEqualTo(expiresAt, now),
-                )
-                    ? [Chunk.append(expired, entry), remaining] as const
-                    : [expired, HashMap.set(remaining, key, entry)] as const,
-            ),
-        )))
+    get closeExpired(): Effect.Effect<void> {
+        return this.closeBatch(Effect.sync(() => {
+            const now = this.now()
+            return this.take(Array.from(this.expiring).filter(entry => entry.deadline !== null && entry.deadline <= now))
+        }))
     }
 
     /**
@@ -290,14 +252,8 @@ export class ScopeRegistryServiceImpl implements ScopeRegistryService {
      * Closes every registered scope and waits for the scopes being closed.
      */
     get dispose(): Effect.Effect<void> {
-        return this.closeBatch(Effect.map(
-            Ref.getAndSet(
-                this.ref,
-                HashMap.empty<ScopeRegistryService.Key, ScopeRegistryService.Entry>(),
-            ),
-            HashMap.values,
-        )).pipe(
-            Effect.andThen(Ref.set(this.armedAt, Number.POSITIVE_INFINITY)),
+        return this.closeBatch(Effect.sync(() => this.take(this.entries))).pipe(
+            Effect.andThen(Effect.sync(() => { this.armedAt = Number.POSITIVE_INFINITY })),
             Effect.andThen(this.awaitClosing),
         )
     }
@@ -318,61 +274,7 @@ export class ScopeRegistryServiceImpl implements ScopeRegistryService {
             abandon,
         )
     }
-
-    getNextExpiration(
-        entries: HashMap.HashMap<ScopeRegistryService.Key, ScopeRegistryService.Entry>,
-    ): Option.Option<DateTime.Utc> {
-        return HashMap.reduce(
-            entries,
-            Option.none<DateTime.Utc>(),
-            (earliest, entry) => Option.match(entry.expiresAt, {
-                onNone: () => earliest,
-                onSome: expiresAt => Option.some(Option.match(earliest, {
-                    onNone: () => expiresAt,
-                    onSome: Order.min<DateTime.Utc>(DateTime.Order)(expiresAt),
-                })),
-            }),
-        )
-    }
 }
-
-interface ClockState {
-    readonly time: DateTime.Utc
-    readonly wall: DateTime.Utc
-}
-
-export declare namespace make {
-    export interface Options {
-        /**
-         * How long to wait for the finalizers of a single scope before moving on to the next one, and how long
-         * `dispose` waits for the scopes being closed.
-         *
-         * @default "5 seconds"
-         */
-        readonly finalizerTimeout?: Duration.Input
-    }
-}
-
-export const make = Effect.fnUntraced(function*(
-    options: make.Options = {}
-): Effect.fn.Return<ScopeRegistryService> {
-    return new ScopeRegistryServiceImpl(
-        yield* Ref.make(HashMap.empty<ScopeRegistryService.Key, ScopeRegistryService.Entry>()),
-        yield* Semaphore.make(1),
-        yield* Latch.make(false),
-        yield* Ref.make(Number.POSITIVE_INFINITY),
-        yield* Effect.flatMap(DateTime.now, now => Ref.make<ClockState>({ time: now, wall: now })),
-        yield* Ref.make(HashSet.empty<Fiber.Fiber<unknown, unknown>>()),
-        options.finalizerTimeout,
-    )
-})
-
-export const thenRun = <E = never, R = never>(
-    self: Effect.Effect<ScopeRegistryService, E, R>,
-): Effect.Effect<ScopeRegistryService, E, Scope.Scope | R> => Effect.tap(
-    self,
-    client => Effect.forkScoped(client.run),
-)
 
 
 /**
@@ -385,5 +287,8 @@ export class ScopeRegistry extends Context.Service<ScopeRegistry, ScopeRegistryS
     "@effect-view/ScopeRegistry/ScopeRegistry"
 ) {}
 
-export const layer: Layer.Layer<ScopeRegistry> = Layer.effect(ScopeRegistry, thenRun(make()))
-export const layerWithOptions = (options: make.Options): Layer.Layer<ScopeRegistry> => Layer.effect(ScopeRegistry, thenRun(make(options)))
+export const layerWithOptions = (options: ScopeRegistryService.Options): Layer.Layer<ScopeRegistry> => Layer.effect(
+    ScopeRegistry,
+    ScopeRegistryServiceImpl.make(options),
+)
+export const layer: Layer.Layer<ScopeRegistry> = layerWithOptions({})

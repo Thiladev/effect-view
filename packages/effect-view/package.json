@@ -137,6 +137,7 @@
   },
   "dependencies": {
     "@standard-schema/spec": "^1.1.0",
+    "effect-class": "0.2.1",
     "effect-lens": "2.0.3"
   }
 }
