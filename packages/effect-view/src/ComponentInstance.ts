@@ -66,12 +66,24 @@ export class ComponentInstance {
         }
 
         const child = makeChild(component, context, this.renders)
-        this.children.set(component, [
-            ...bound.filter(other => other !== existing && this.renders - other.usedAt <= maxUnusedRenders),
-            child,
-        ])
+        this.children.set(component, [...bound.filter(other => other !== existing), child])
+        this.forgetUnused()
         this.refresh.watch(component)
         return child.functionComponent as F
+    }
+
+    /**
+     * Forgets the function components that are not used any more: those of previous services, and those of components
+     * created inside of the body, which are never used again after the render that created them.
+     */
+    private forgetUnused(): void {
+        for (const [component, bound] of this.children) {
+            const used = bound.filter(child => this.renders - child.usedAt <= maxUnusedRenders)
+            if (used.length === 0)
+                this.children.delete(component)
+            else if (used.length < bound.length)
+                this.children.set(component, used)
+        }
     }
 
     /**

@@ -4,6 +4,7 @@ import * as React from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import * as Async from "./Async.js"
 import * as Component from "./Component.js"
+import * as ComponentInstance from "./ComponentInstance.js"
 import * as Memoized from "./Memoized.js"
 import * as ReactRuntime from "./ReactRuntime.js"
 import * as Refreshable from "./Refreshable.js"
@@ -912,6 +913,32 @@ describe("Component", () => {
 
             await update("three", "other hooks")
             expect([text("plain"), text("memoized")]).toEqual(["three:0", "three:0"])
+
+            view.unmount()
+        })
+
+        it("forgets the components created inside of a body, and keeps the state of the others", async () => {
+            const runtime = makeRuntime()
+            const CounterView = makeCounter("BindStable")
+            let instance!: ComponentInstance.ComponentInstance
+            const Parent = Component.make("BindCreatedInBodyParent")(function*() {
+                instance = Context.getUnsafe(yield* Effect.context<never>(), ComponentInstance.CurrentComponentInstance)
+                const Stable = yield* CounterView.bind
+                const Created = yield* makeCounter("BindCreatedInBody").bind
+                return <><Stable id="stable" /><Created id="created" /></>
+            }).pipe(Component.withContext(runtime.context))
+            const ui = () => <ReactRuntime.Provider runtime={runtime}><Parent /></ReactRuntime.Provider>
+
+            const view = await renderAsync(ui())
+            fireEvent.click(screen.getByLabelText("stable"))
+            fireEvent.click(screen.getByLabelText("created"))
+            for (let i = 0; i < 50; i++)
+                view.rerender(ui())
+
+            // biome-ignore lint/complexity/useLiteralKeys: gives access to a private property
+            expect(instance["children"].size).toBeLessThan(15)
+            // As in React, a component created while rendering is a new one every time.
+            expect([text("stable"), text("created")]).toEqual(["root:1", "root:0"])
 
             view.unmount()
         })
