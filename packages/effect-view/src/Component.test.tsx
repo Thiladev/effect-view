@@ -373,7 +373,7 @@ describe("Component", () => {
             const context = yield* Component.useLayer(serviceLayer, {
                 finalizerExecutionDebounce: 0,
             })
-            const Child = yield* Effect.provide(SubComponent.use, context)
+            const Child = yield* Effect.provide(SubComponent.bind, context)
 
             return <Child />
         }).pipe(
@@ -647,7 +647,7 @@ describe("Component", () => {
         view.unmount()
     })
 
-    it("refreshes a child used with .use, and remounts only the child when its hooks change", async () => {
+    it("refreshes a child used with .bind, and remounts only the child when its hooks change", async () => {
         const runtime = ReactRuntime.make(Layer.empty)
 
         const makeChild = (label: string) => Component.make("RefreshChild")(function*() {
@@ -665,7 +665,7 @@ describe("Component", () => {
 
         const parent = Component.make("RefreshParent")(function*() {
             const [count, setCount] = React.useState(0)
-            const Child = yield* child.use
+            const Child = yield* child.bind
 
             return <>
                 <button type="button" aria-label="parent" onClick={() => setCount(value => value + 1)}>parent:{count}</button>
@@ -704,7 +704,7 @@ describe("Component", () => {
         view.unmount()
     })
 
-    describe("use", () => {
+    describe("bind", () => {
         const makeCounter = (name: string) => Component.make(name)(function*(props: { readonly id: string }) {
             const { value } = yield* ValueService
             const [count, setCount] = React.useState(0)
@@ -724,11 +724,11 @@ describe("Component", () => {
             }) {
                 const children: React.ReactNode[] = []
                 if (props.extra) {
-                    const Extra = yield* ExtraView.use
+                    const Extra = yield* ExtraView.bind
                     children.push(<Extra key="extra" id="extra" />)
                 }
                 for (const id of props.ids) {
-                    const Counter = yield* CounterView.use
+                    const Counter = yield* CounterView.bind
                     children.push(<Counter key={id} id={id} />)
                 }
                 return <>{children}</>
@@ -760,9 +760,9 @@ describe("Component", () => {
             const local = { value: "local" }
             const seen: unknown[][] = []
             const Parent = Component.make("UseIdentityParent")(function*() {
-                const first = yield* CounterView.use
-                const second = yield* CounterView.use
-                const provided = yield* Effect.provideService(CounterView.use, ValueService, local)
+                const first = yield* CounterView.bind
+                const second = yield* CounterView.bind
+                const provided = yield* Effect.provideService(CounterView.bind, ValueService, local)
                 seen.push([first, second, provided])
                 return null
             }).pipe(Component.withContext(runtime.context))
@@ -785,9 +785,9 @@ describe("Component", () => {
             const CounterView = makeCounter("UseServices")
             const stable = { value: "stable" }
             const Parent = Component.make("UseServicesParent")(function*(props: { readonly value: string }) {
-                const Inherited = yield* CounterView.use
-                const Stable = yield* Effect.provideService(CounterView.use, ValueService, stable)
-                const Changing = yield* Effect.provideService(CounterView.use, ValueService, { value: props.value })
+                const Inherited = yield* CounterView.bind
+                const Stable = yield* Effect.provideService(CounterView.bind, ValueService, stable)
+                const Changing = yield* Effect.provideService(CounterView.bind, ValueService, { value: props.value })
                 return <><Inherited id="inherited" /><Stable id="stable" /><Changing id="changing" /></>
             }).pipe(Component.withContext(runtime.context))
             const ui = (value: number) => <ReactRuntime.Provider runtime={runtime}>
@@ -827,7 +827,7 @@ describe("Component", () => {
                 setValue = set
                 setTick = tickSet
                 // biome-ignore lint/style/noNonNullAssertion: every value has a service
-                const Counter = yield* Effect.provideService(CounterView.use, ValueService, services.get(value)!)
+                const Counter = yield* Effect.provideService(CounterView.bind, ValueService, services.get(value)!)
                 return <React.Suspense fallback={null}>
                     <Counter id="counter" />
                     <i>{tick}</i>
@@ -855,7 +855,7 @@ describe("Component", () => {
             const CounterView = makeCounter("UseAsyncCounter")
             const Parent = Component.make("UseAsyncParent")(function*() {
                 yield* Effect.sleep("5 millis")
-                const Counter = yield* CounterView.use
+                const Counter = yield* CounterView.bind
                 return <Counter id="nested" />
             }).pipe(Async.async, Component.withContext(runtime.context))
 
@@ -886,8 +886,8 @@ describe("Component", () => {
             }
             let views = derive(first)
             const Parent = Component.make("UseRefreshedParent")(function*() {
-                const Plain = yield* views.plain.use
-                const Memo = yield* views.memoized.use
+                const Plain = yield* views.plain.bind
+                const Memo = yield* views.memoized.bind
                 return <><Plain id="plain" /><Memo id="memoized" /></>
             }).pipe(Component.withContext(runtime.context))
             const ui = () => <React.StrictMode>
@@ -917,9 +917,9 @@ describe("Component", () => {
         })
 
         it("fails with an explanation outside of the body of a component", () => {
-            const CounterView = makeCounter("UseOutside")
-            expect(() => Effect.runSync(Effect.provideService(CounterView.use, ValueService, { value: "root" })))
-                .toThrow("UseOutside was used outside of the body of a component")
+            const CounterView = makeCounter("BindOutside")
+            expect(() => Effect.runSync(Effect.provideService(CounterView.bind, ValueService, { value: "root" })))
+                .toThrow("BindOutside was bound outside of the body of a component")
         })
     })
 

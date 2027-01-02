@@ -79,7 +79,7 @@ const CounterView = Component.make("Counter")(function* () {
     ),
   )
 
-  const CounterValue = yield* CounterValueView.use
+  const CounterValue = yield* CounterValueView.bind
 
   return <CounterValue count={count} />
 })
@@ -89,7 +89,7 @@ export const Counter = CounterView.pipe(
 )
 ```
 
-`CounterView` composes another Effect View component by yielding its `.use`
+`CounterView` composes another Effect View component by yielding its `.bind`
 Effect, then renders the resulting component as ordinary JSX. The child can
 access the current Effect context and receives its own component scope.
 

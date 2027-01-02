@@ -30,7 +30,7 @@ export const UserCard = Component.make("UserCard")(
 Pass a fallback when rendering the component:
 
 ```tsx
-const User = yield* UserCard.use
+const User = yield* UserCard.bind
 
 return <User userId="123" fallback={<p>Loading user...</p>} />
 ```

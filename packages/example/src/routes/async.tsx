@@ -47,7 +47,7 @@ const AsyncRouteComponent = Component.make("AsyncRouteView")(function*() {
     const [text, setText] = React.useState("Typing here should not trigger a refetch of the post")
     const [id, setId] = React.useState(1)
 
-    const AsyncFetchPost = yield* AsyncFetchPostView.use
+    const AsyncFetchPost = yield* AsyncFetchPostView.bind
 
     return (
         <Container>

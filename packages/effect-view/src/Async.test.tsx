@@ -40,7 +40,7 @@ describe("Async", () => {
 
         const Parent = Component.make("Parent")(function*() {
             const [text, setText] = React.useState("")
-            const AsyncPost = yield* Post.use
+            const AsyncPost = yield* Post.bind
 
             return <>
                 <input

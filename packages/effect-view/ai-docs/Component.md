@@ -1,6 +1,6 @@
 # Component
 
-Defines a React function component as an Effect program. A `Component` is a description, not yet a React component — cross into React with `Component.withContext` or `.use`.
+Defines a React function component as an Effect program. A `Component` is a description, not yet a React component — cross into React with `Component.withContext` or `.bind`.
 
 ## Define
 
@@ -30,11 +30,11 @@ export const Hello = HelloView.pipe(Component.withContext(runtime.context))
 ## Compose inside effect-view
 
 ```tsx
-const Hello = yield* HelloView.use
+const Hello = yield* HelloView.bind
 return <Hello name="Effect" />
 ```
 
-`component.use` is an `Effect<F, never, R>` that binds the child to the current Effect context/scope and returns a stable function-component reference. Yield it from a parent component body; do not call `withContext` here.
+`component.bind` is an `Effect<F, never, R>` that binds the child to the current Effect context/scope and returns a stable function-component reference. Yield it from a parent component body; do not call `withContext` here.
 
 ## Lifecycle hooks
 
@@ -89,7 +89,7 @@ Layer built from render-time state (props/context), provided to children explici
 ```tsx
 const layer = React.useMemo(() => Layer.succeed(GreetingService, {...}), [props.greeting])
 const context = yield* Component.useLayer(layer)
-const Greeting = yield* Effect.provide(GreetingView.use, context)
+const Greeting = yield* Effect.provide(GreetingView.bind, context)
 return <Greeting name="Effect" />
 ```
 

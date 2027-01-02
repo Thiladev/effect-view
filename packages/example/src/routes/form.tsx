@@ -42,7 +42,7 @@ const RegisterRouteComponent = Component.make("RegisterRouteView")(function*() {
 
     const { isCommitting } = yield* Form.useStatus(form)
 
-    const TextFieldFormInput = yield* TextFieldFormBufferedInputView.use
+    const TextFieldFormInput = yield* TextFieldFormBufferedInputView.bind
     const runPromise = yield* Component.useRunPromise()
 
 

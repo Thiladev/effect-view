@@ -50,7 +50,7 @@ export declare namespace ComponentImpl {
 }
 
 export interface ComponentImplPrototype<R, F extends Component.Signature> {
-    readonly use: Effect.Effect<F, never, R>
+    readonly bind: Effect.Effect<F, never, R>
 
     asFunctionComponent(contextRef: React.Ref<Context.Context<R>>): F
     makeFunctionComponent(contextRef: React.Ref<Context.Context<R>>): F
@@ -59,7 +59,7 @@ export interface ComponentImplPrototype<R, F extends Component.Signature> {
 }
 
 export const ComponentImplPrototype: ComponentImplPrototype<any, any> = Object.freeze({
-    get use() { return use(this) },
+    get bind() { return bind(this) },
 
     makeFunctionComponent<P extends {}, A extends React.ReactNode, E, R, F extends Component.Signature>(
         this: ComponentImpl<P, A, E, R, F>,
@@ -89,7 +89,7 @@ export const ComponentImplPrototype: ComponentImplPrototype<any, any> = Object.f
     transformFunctionComponent: identity,
 } as const)
 
-const use = <P extends {}, A extends React.ReactNode, E, R, F extends Component.Signature>(
+const bind = <P extends {}, A extends React.ReactNode, E, R, F extends Component.Signature>(
     self: ComponentImpl<P, A, E, R, F>
 ): Effect.Effect<F, never, R> => Effect.map(
     Effect.context<R>(),
@@ -97,7 +97,7 @@ const use = <P extends {}, A extends React.ReactNode, E, R, F extends Component.
         const instance = Context.getOrUndefined(context, ComponentInstance.CurrentComponentInstance)
         if (!instance)
             throw new Error(
-                `Component.use: ${ self.displayName ?? "a component" } was used outside of the body of a component. ` +
+                `Component.bind: ${ self.displayName ?? "a component" } was bound outside of the body of a component. ` +
                 "Use Component.withContext to render it from plain React."
             )
 
@@ -109,7 +109,7 @@ const use = <P extends {}, A extends React.ReactNode, E, R, F extends Component.
 export interface ComponentPrototype<R, F extends Component.Signature>
 extends Pipeable.Pipeable {
     readonly [ComponentTypeId]: ComponentTypeId
-    readonly use: Effect.Effect<F, never, R>
+    readonly bind: Effect.Effect<F, never, R>
 }
 
 export const ComponentPrototype: ComponentPrototype<any, any> = Object.freeze(
@@ -1146,7 +1146,7 @@ export declare namespace useLayer {
  * const MyLayer = Layer.succeed(MyService, new MyServiceImpl())
  * const MyComponent = Component.make(function*() {
  *   const context = yield* Component.useLayer(MyLayer)
- *   const Sub = yield* SubComponent.use.pipe(
+ *   const Sub = yield* SubComponent.bind.pipe(
  *     Effect.provide(context)
  *   )
  *
@@ -1160,7 +1160,7 @@ export declare namespace useLayer {
  *   const context = yield* Component.useLayer(
  *     React.useMemo(() => Layer.succeed(MyService, new MyServiceImpl(props.id)), [props.id])
  *   )
- *   const Sub = yield* SubComponent.use.pipe(
+ *   const Sub = yield* SubComponent.bind.pipe(
  *     Effect.provide(context)
  *   )
  *

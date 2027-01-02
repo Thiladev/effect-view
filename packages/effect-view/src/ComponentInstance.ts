@@ -8,7 +8,7 @@ import * as Refreshable from "./Refreshable.js"
  * What a mounted component remembers between its renders, besides its React state: the function components of the
  * children it uses. Internal.
  *
- * It is a plain object and not React hooks, so that `Component.use` can be yielded anywhere in a body, including in
+ * It is a plain object and not React hooks, so that `Component.bind` can be yielded anywhere in a body, including in
  * conditions and loops.
  */
 export class ComponentInstance {

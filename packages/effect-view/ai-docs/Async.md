@@ -19,7 +19,7 @@ export const UserCard = Component.make("UserCard")(function* ({ userId }: { read
 Render with a fallback (per-use or as a component default):
 
 ```tsx
-const User = yield* UserCard.use
+const User = yield* UserCard.bind
 <User userId="123" fallback={<p>Loading user...</p>} />
 ```
 

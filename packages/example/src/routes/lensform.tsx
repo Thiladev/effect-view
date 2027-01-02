@@ -69,7 +69,7 @@ const LensFormPageView = Component.make("LensFormPage")(function*() {
         return [emailField, passwordField] as const
     }))
 
-    const TextFieldFormInput = yield* TextFieldFormLiveInputView.use
+    const TextFieldFormInput = yield* TextFieldFormLiveInputView.bind
 
 
     return (

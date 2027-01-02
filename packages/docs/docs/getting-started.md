@@ -16,7 +16,7 @@ The core model has four pieces:
 2. `Component.make` defines an Effect View component.
 3. `Component.withContext` converts an Effect View component into a normal
    React component at an application or router boundary.
-4. Effect View children are composed through their `.use` Effect.
+4. Effect View children are composed through their `.bind` Effect.
 
 ## Install
 
@@ -183,7 +183,7 @@ export function App() {
 
 ## Compose Effect View components
 
-Inside another Effect View component, yield a child's `.use` Effect. This binds
+Inside another Effect View component, yield a child's `.bind` Effect. This binds
 the child to the current Effect context and returns a component that can be used
 in JSX:
 
@@ -193,7 +193,7 @@ import { HelloView } from "./HelloView"
 
 export const GreetingCardView = Component.make("GreetingCard")(
   function* () {
-    const Hello = yield* HelloView.use
+    const Hello = yield* HelloView.bind
 
     return (
       <section>
@@ -533,7 +533,7 @@ export const GreetingPageView = Component.make("GreetingPage")(
       [props.greeting],
     )
     const context = yield* Component.useLayer(layer)
-    const Greeting = yield* Effect.provide(GreetingView.use, context)
+    const Greeting = yield* Effect.provide(GreetingView.bind, context)
 
     return <Greeting name="Effect" />
   },
@@ -575,4 +575,4 @@ component unmounts or the layer reference changes.
 
 The repeatable pattern is small: provide one runtime, define components as
 Effect programs, cross into plain React with `Component.withContext`, and use
-`.use` everywhere inside the Effect View tree.
+`.bind` everywhere inside the Effect View tree.

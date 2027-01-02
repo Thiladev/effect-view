@@ -11,7 +11,7 @@ When writing effect-view code, use the actual current source and tests in `src/`
 1. `ReactRuntime` builds the Effect services available to the UI and exposes them through React context.
 2. `Component.make` defines a component body as an Effect generator.
 3. `Component.withContext` converts a `Component` into a normal React component at a React boundary (app root, router, third-party library). Apply it only there — never between two effect-view components.
-4. Inside another effect-view component, compose children by yielding their `.use` Effect.
+4. Inside another effect-view component, compose children by yielding their `.bind` Effect.
 5. Every rendered component instance owns a root `Scope.Scope`, opened on mount and closed on unmount; regular component setup must complete **synchronously** during render unless the component is wrapped with `Async.async`.
 
 ## Find the right doc by what you're trying to do

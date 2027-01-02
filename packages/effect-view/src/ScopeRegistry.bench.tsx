@@ -10,7 +10,7 @@
  *   effect-view components, so the difference between the two is what effect-view adds.
  * - "react, in batches" does the same, but mounts the components in batches of 10 over many commits, like a list
  *   that renders more items as it is scrolled.
- * - "react, one parent" renders the list the way an app does: a parent component yields `Item.use` once and renders
+ * - "react, one parent" renders the list the way an app does: a parent component yields `Item.bind` once and renders
  *   the items as plain function components, without a `withContext` wrapper per item. In batches, the parent grows
  *   its list by 10 items per commit, re-rendering the whole list each time (quadratic for plain React too).
  *
@@ -115,7 +115,7 @@ const UsedItem = Component.make("UsedItem")(function*() {
 })
 
 const EffectList = Component.make("EffectList")(function*(props: { readonly count: number }) {
-    const Item = yield* UsedItem.use
+    const Item = yield* UsedItem.bind
     return <div>{range(props.count).map(i => <Item key={i} />)}</div>
 }).pipe(Component.withContext(runtime.context))
 
